@@ -505,6 +505,15 @@ Mode propagation matters for layers like Dropout/BatchNorm and for `MNIST_BEATER
 
   For example, if `classes=[0, 1]` and the confusion matrix is `[[6, 2], [0, 2]]`, the per-class scores are `[1.0, 0.5]`. Macro precision is `0.75`, micro precision is `0.80`, and weighted precision is `0.90` because the true class counts are `8` and `2`.
 
+- `f1(mdl, test_set, classes, zero_division=0.0, average=None, batch_size=32)` computes the harmonic mean of precision and recall for single-label classification. It accepts the same inputs as `precision` and evaluates the model once per batch.
+
+  For each class, divide twice the diagonal entry by the sum of its row and column totals. In the example above, class 0 has 6 correct predictions, 8 true examples and 6 predictions. Its F1 is `12 / (8 + 6) = 6/7`. Class 1 scores `4 / (2 + 4) = 2/3`.
+
+  - `average=None` returns a NumPy array in the supplied `classes` order.
+  - `average="micro"` pools counts before computing F1. For a nonempty dataset this equals top-1 accuracy.
+  - `average="macro"` gives each listed class equal weight. `average="weighted"` weights each F1 score by the number of true examples of that class.
+  - A class missing from both targets and predictions gets `zero_division` (`0.0` by default, `1.0`, or `"warn"` for zero with a `RuntimeWarning`). A class present on only one side scores zero. For an empty dataset, every averaging mode uses the fallback.
+
 ---
 
 ## Optimizers and Schedulers (`pureml.optimizers`)

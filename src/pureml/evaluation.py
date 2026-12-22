@@ -1,6 +1,6 @@
 """Evaluation helpers for PureML models.
 
-Provides top-1 accuracy and confusion-matrix counts over a Dataset via DataLoader batching, respecting model
+Provides accuracy, confusion matrices, precision and F1 over a Dataset via DataLoader batching, respecting model
 train/eval mode toggles, using `no_grad`, and handling logits/probs (argmax) or class-index
 outputs as well as one-hot targets."""
 from __future__ import annotations
@@ -113,6 +113,15 @@ def confusion_matrix(
     return counts
 
 
+def _validate_metric_options(zero_division: float | str, average: str | None) -> float:
+    """Validate options before inference and return the numeric fallback."""
+    if zero_division not in (0.0, 1.0, "warn"):
+        raise ValueError("zero_division must be 0.0, 1.0, or 'warn'")
+    if average not in (None, "micro", "macro", "weighted"):
+        raise ValueError("average must be None, 'micro', 'macro', or 'weighted'")
+    return 1.0 if zero_division == 1.0 else 0.0
+
+
 def precision(
     mdl: BaseModel,
     test_set: Dataset,
@@ -141,14 +150,7 @@ def precision(
     applied whenever a class has no predictions or the dataset is empty.
     """
 
-    if zero_division not in (0.0, 1.0, "warn"):
-        raise ValueError("zero_division must be 0.0, 1.0, or 'warn'")
-    if zero_division == 0.0 or zero_division == "warn":
-        zero_division_val = 0.0
-    elif zero_division == 1.0:
-        zero_division_val = 1.0
-    if average not in (None, "micro", "macro", "weighted"):
-        raise ValueError("average must be None, 'micro', 'macro', or 'weighted'")
+    zero_division_val = _validate_metric_options(zero_division, average)
     cm = confusion_matrix(mdl, test_set, classes, batch_size=batch_size)
 
     tp_per_class = np.diag(cm)
@@ -190,8 +192,59 @@ def precision(
         return float(np.sum(precisions * support) / total_support)
 
 
+def f1(
+    mdl: BaseModel,
+    test_set: Dataset,
+    classes: Sequence[int],
+    zero_division: float | str = 0.0,
+    average: str | None = None,
+    batch_size: int = 32,
+) -> float | np.ndarray:
+    """Compute F1 for single-label classification in one pass over the data.
+
+    Each score is twice the true positives divided by the sum of the true
+    and predicted counts. With no averaging, scores follow the supplied
+    ``classes`` order. See :func:`confusion_matrix` for accepted inputs.
+
+    ``"micro"`` pools counts before scoring, ``"macro"`` averages scores equally,
+    and ``"weighted"`` weights each score by its true class count.
+
+    A class absent from both targets and predictions has undefined F1.
+    ``zero_division`` sets its score to 0.0 (default), 1.0, or 0.0 with a
+    RuntimeWarning (``"warn"``). The same fallback applies to empty datasets.
+    """
+    fallback = _validate_metric_options(zero_division, average)
+    cm = confusion_matrix(mdl, test_set, classes, batch_size=batch_size)
+    support = cm.sum(axis=1)
+    numerator = 2 * np.diag(cm)
+    denominator = support + cm.sum(axis=0)
+
+    if average == "micro":
+        # Pool before checking for missing classes, so only an empty set is undefined.
+        total = denominator.sum()
+        if total:
+            return float(numerator.sum() / total)
+        if zero_division == "warn":
+            warnings.warn("F1 is undefined for an empty dataset. Using 0.0.", RuntimeWarning)
+        return fallback
+
+    defined = denominator != 0
+    if zero_division == "warn" and not defined.all():
+        warnings.warn(
+            "F1 is undefined for classes with no true or predicted samples. Using 0.0.",
+            RuntimeWarning,
+        )
+    scores = np.full(len(classes), fallback)
+    np.divide(numerator, denominator, out=scores, where=defined)
+    if average == "macro":
+        return float(scores.mean())
+    if average == "weighted":
+        return float(np.average(scores, weights=support)) if support.sum() else fallback
+    return scores
+
+
 __all__ = [
-    "accuracy", "confusion_matrix", "precision"
+    "accuracy", "confusion_matrix", "precision", "f1"
 ]
 
 if __name__ == "__main__":

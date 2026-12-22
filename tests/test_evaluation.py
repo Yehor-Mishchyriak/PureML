@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from pureml.evaluation import confusion_matrix, precision
+from pureml.evaluation import confusion_matrix, f1, precision
 from pureml.machinery import Tensor, is_grad_enabled
 from pureml.training_utils import TensorDataset
 
@@ -152,3 +152,58 @@ class TestPrecision(unittest.TestCase):
         self.assertAlmostEqual(macro, 23 / 30)
         self.assertAlmostEqual(weighted, 7 / 9)
         self.assertNotAlmostEqual(macro, weighted)
+
+
+class TestF1(unittest.TestCase):
+    def test_class_order_across_batches(self):
+        model = LookupModel([10, -2, 10, 10, 10])
+        data = TensorDataset(np.arange(5), np.array([10, -2, -2, -2, 10]))
+        scores = f1(model, data, classes=[-2, 10], batch_size=2)
+        np.testing.assert_allclose(scores, [1/2, 2/3])
+        self.assertTrue(model.training)
+
+    def test_averages_with_unequal_support(self):
+        # True counts [3, 2, 1], predicted counts [2, 3, 1], correct [2, 1, 0].
+        model = LookupModel([0, 0, 1, 1, 2, 1])
+        data = TensorDataset(np.arange(6), np.array([0, 0, 0, 1, 1, 2]))
+        for average, expected in (("micro", 1/2), ("macro", 2/5), ("weighted", 8/15)):
+            with self.subTest(average=average):
+                result = f1(model, data, [0, 1, 2], average=average)
+                self.assertAlmostEqual(result, expected)
+
+    def test_only_classes_missing_from_both_sides_use_fallback(self):
+        model = LookupModel([0, 0])
+        data = TensorDataset(np.arange(2), np.array([1, 1]))
+        classes = [0, 1, 2]
+        np.testing.assert_array_equal(f1(model, data, classes, zero_division=1), [0, 0, 1])
+        with self.assertWarns(RuntimeWarning):
+            scores = f1(model, data, classes, zero_division="warn")
+        np.testing.assert_array_equal(scores, [0, 0, 0])
+
+    def test_scores_and_one_hot_targets_with_absent_class(self):
+        model = LookupModel([[0.2, 0.7, 0.1], [0.8, 0.1, 0.1]], training=False)
+        data = TensorDataset(np.arange(2), np.eye(3)[[1, 0]])
+        classes = [2, 0, 1]
+        np.testing.assert_array_equal(f1(model, data, classes), [0, 1, 1])
+        self.assertAlmostEqual(f1(model, data, classes, average="macro"), 2/3)
+        self.assertEqual(f1(model, data, classes, average="weighted"), 1.0)
+        self.assertEqual(f1(model, data, classes, average="micro"), 1.0)
+        self.assertFalse(model.training)
+
+    def test_empty_dataset(self):
+        model = LookupModel([])
+        data = TensorDataset(np.arange(0), np.arange(0))
+        np.testing.assert_array_equal(f1(model, data, [0, 1]), [0, 0])
+        for average in ("micro", "macro", "weighted"):
+            with self.subTest(average=average):
+                self.assertEqual(f1(model, data, [0, 1], zero_division=1, average=average), 1.0)
+                with self.assertWarns(RuntimeWarning):
+                    value = f1(model, data, [0, 1], zero_division="warn", average=average)
+                self.assertEqual(value, 0.0)
+
+    def test_invalid_options_before_inference(self):
+        model = Mock()
+        for option in ("average", "zero_division"):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, option):
+                f1(model, Mock(), [0], **{option: "invalid"})
+        model.assert_not_called()
